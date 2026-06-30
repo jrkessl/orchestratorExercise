@@ -34,12 +34,12 @@ RUN echo "deb [ arch=amd64,arm64 ] https://repo.mongodb.org/apt/ubuntu focal/mon
 RUN apt update
 RUN apt install -y mongodb-mongosh mongodb-database-tools
 
+# tshark
+RUN apt install -y tshark
+
 # Configure some settings user ID 1000 (ubuntu). 
 RUN echo "-w \"\\\n%{http_code}\\\n\"" > /home/ubuntu/.curlrc
 
 CMD ["/bin/bash"]
 
-# docker build . --network=host -t jrkessl/ubuntu:2026-06-19 --network=host && docker push jrkessl/ubuntu:2026-06-19
-
-# docker tag jrkessl/ubuntu:2026-06-19 jrkessl/ubuntu:latest
-# docker push jrkessl/ubuntu:latest
+# docker build . --network=host -t jrkessl/ubuntu:devrel-99 --network=host && docker push jrkessl/ubuntu:devrel-99
