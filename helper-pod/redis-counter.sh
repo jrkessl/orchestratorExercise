@@ -8,8 +8,13 @@
 #   pattern     Redis glob pattern (e.g. 'NG:iccp:transfer:*'). Quote it.
 #   scan-count  COUNT hint passed to each SCAN call (how far the cursor moves).
 #   host:port   Address of the database (e.g. localhost:6379).
-#   mode        list  - print every matching key.
-#               count - print the first 5 matching keys, then the total.
+#   mode        list  - print every matching key and its value, then the total.
+#               count - print the first 5 matching keys and values, then the
+#                       total.
+#
+# Output lines look like `key = value`. Collection types print as
+# `[a, b, c]` (hashes as field, value pairs; sorted sets as member, score
+# pairs). Streams and other types print a placeholder.
 #
 # Requires redis-cli. Scans a single node; for Redis Cluster run it against
 # each primary.
@@ -17,6 +22,9 @@
 set -u
 
 readonly SAMPLE_SIZE=5
+
+REDIS_HOST=""
+REDIS_PORT=""
 
 err() {
     printf '[%s]: %s\n' "$(date +'%Y-%m-%dT%H:%M:%S%z')" "$*" >&2
@@ -34,10 +42,74 @@ usage() {
         "  pattern     Redis glob pattern to match keys against (quote it)"
         "  scan-count  COUNT hint for each SCAN call (positive integer)"
         "  host:port   Database address, e.g. localhost:6379"
-        "  mode        list  = print all matching keys"
-        "              count = print first ${SAMPLE_SIZE} matching keys and the total"
+        "  mode        list  = print all matching keys and values, then the total"
+        "              count = print first ${SAMPLE_SIZE} matching keys and values, then the total"
     )
     printf '%s\n' "${lines[@]}" >&2
+}
+
+# Print the value of a key, formatted by its type.
+# Args: key
+get_value() {
+    local key="$1"
+    local type
+    local reply
+    local joined
+    local -a elems
+
+    type="$(redis-cli -h "${REDIS_HOST}" -p "${REDIS_PORT}" TYPE "${key}")" \
+        || die "TYPE failed for key '${key}'"
+
+    case "${type}" in
+        string)
+            reply="$(redis-cli -h "${REDIS_HOST}" -p "${REDIS_PORT}" GET "${key}")" \
+                || die "GET failed for key '${key}'"
+            printf '%s' "${reply}"
+            return 0
+            ;;
+        hash)
+            reply="$(redis-cli -h "${REDIS_HOST}" -p "${REDIS_PORT}" HGETALL "${key}")" \
+                || die "HGETALL failed for key '${key}'"
+            ;;
+        list)
+            reply="$(redis-cli -h "${REDIS_HOST}" -p "${REDIS_PORT}" LRANGE "${key}" 0 -1)" \
+                || die "LRANGE failed for key '${key}'"
+            ;;
+        set)
+            reply="$(redis-cli -h "${REDIS_HOST}" -p "${REDIS_PORT}" SMEMBERS "${key}")" \
+                || die "SMEMBERS failed for key '${key}'"
+            ;;
+        zset)
+            reply="$(redis-cli -h "${REDIS_HOST}" -p "${REDIS_PORT}" \
+                ZRANGE "${key}" 0 -1 WITHSCORES)" \
+                || die "ZRANGE failed for key '${key}'"
+            ;;
+        none)
+            printf '(key gone)'
+            return 0
+            ;;
+        *)
+            printf '(%s value not shown)' "${type}"
+            return 0
+            ;;
+    esac
+
+    mapfile -t elems <<<"${reply}"
+    if [[ "${#elems[@]}" -eq 1 && -z "${elems[0]}" ]]; then
+        printf '[]'
+        return 0
+    fi
+    printf -v joined '%s, ' "${elems[@]}"
+    printf '[%s]' "${joined%, }"
+}
+
+# Print one `key = value` line.
+# Args: key
+print_entry() {
+    local key="$1"
+    local value
+    value="$(get_value "${key}")" || exit 1
+    printf '%s = %s\n' "${key}" "${value}"
 }
 
 main() {
@@ -60,6 +132,8 @@ main() {
     fi
     local host="${BASH_REMATCH[1]}"
     local port="${BASH_REMATCH[2]}"
+    REDIS_HOST="${host}"
+    REDIS_PORT="${port}"
 
     if [[ "${mode}" != "list" && "${mode}" != "count" ]]; then
         die "mode must be 'list' or 'count', got '${mode}'"
@@ -91,9 +165,9 @@ main() {
             [[ -n "${key}" ]] || continue
             total=$(( total + 1 ))
             if [[ "${mode}" == "list" ]]; then
-                printf '%s\n' "${key}"
+                print_entry "${key}"
             elif (( printed < SAMPLE_SIZE )); then
-                printf '%s\n' "${key}"
+                print_entry "${key}"
                 printed=$(( printed + 1 ))
             fi
         done
@@ -101,9 +175,7 @@ main() {
         [[ "${cursor}" == "0" ]] && break
     done
 
-    if [[ "${mode}" == "count" ]]; then
-        printf 'Total matching keys: %s\n' "${total}"
-    fi
+    printf 'Total matching keys: %s\n' "${total}"
 }
 
 main "$@"
